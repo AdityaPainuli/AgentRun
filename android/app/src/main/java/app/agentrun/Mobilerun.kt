@@ -69,6 +69,10 @@ class Mobilerun(private val apiKey: String) {
     fun packages(id: String): List<String> = JSONArray(call("GET", "/devices/$id/packages")).let { a -> (0 until a.length()).map { a.getString(it) } }
     fun uiState(id: String) = JSONObject(call("GET", "/devices/$id/ui-state?filter=false"))
     fun openDeepLink(id: String, link: String, pkg: String) { call("POST", "/devices/$id/apps/open-deep-link", JSONObject().put("deepLink", link).put("packageName", pkg)) }
+    /** Single-use stream key for one live-view connection. Native app: no allowedOrigins. */
+    fun streamKey(id: String): String =
+        JSONObject(call("POST", "/identity/stream-keys", JSONObject().put("deviceId", id).put("ttlSeconds", 120))).getString("key")
+
     fun tap(id: String, x: Int, y: Int) { call("POST", "/devices/$id/tap", JSONObject().put("x", x).put("y", y)) }
     fun cancelTask(taskId: String) { call("POST", "/tasks/$taskId/cancel") }
 

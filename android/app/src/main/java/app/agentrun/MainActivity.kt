@@ -34,7 +34,6 @@ class MainActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
     private lateinit var secure: SecurePrefs
     private val prefs by lazy { getSharedPreferences("agentrun", Context.MODE_PRIVATE) }
-    private var running = false
 
     private val apiKey get() = secure.get("mobilerun_key")
     private val deviceId get() = prefs.getString("device_id", null)
@@ -43,10 +42,15 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         secure = SecurePrefs(this)
+        TaskService.channels(this)
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
+        }
         route()
     }
 
     override fun onDestroy() {
+        taskListener?.let { prefs.unregisterOnSharedPreferenceChangeListener(it) }
         io.shutdownNow()
         super.onDestroy()
     }
@@ -175,6 +179,7 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != 1) return
         prefs.edit().putBoolean("use_location", grantResults.any { it == PackageManager.PERMISSION_GRANTED }).apply()
         route()
     }
@@ -215,22 +220,33 @@ class MainActivity : Activity() {
 
         val status = body("", muted = true)
         val result = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        lateinit var run: Button
-        run = button("Run errand") {
+        val run = button("Run errand") {
             val q = query.text.toString().trim()
-            if (q.isEmpty() || running) return@button
-            running = true
-            run.isEnabled = false
+            if (q.isEmpty()) return@button
+            if (TaskService.isRunning(this@MainActivity)) { toastLike("A task is already running."); return@button }
+            val i = android.content.Intent(TaskService.ACTION_ERRAND)
+                .putExtra(TaskService.EXTRA_TITLE, kind.label)
+                .putExtra(TaskService.EXTRA_KIND, kind.name)
+                .putExtra(TaskService.EXTRA_QUERY, q)
+                .putExtra(TaskService.EXTRA_CITY, city.text.toString())
+            if (useLoc.isChecked) lastLocation()?.let { (lat, lng) -> i.putExtra(TaskService.EXTRA_LAT, lat).putExtra(TaskService.EXTRA_LNG, lng) }
+            TaskService.start(this@MainActivity, i)
             result.removeAllViews()
-            status.text = "Waking your cloud phone (about 30 s)…"
-            runErrand(kind, q, city.text.toString(), useLoc.isChecked,
-                progress = { msg -> ui { status.text = msg } },
-                done = { msg, out -> ui { running = false; run.isEnabled = true; status.text = msg; out?.let { renderResult(result, it) } } })
+            status.text = "Started. You can close the app; you'll get a notification with the result."
         }
         addView(result)
+        watchTask { t ->
+            val runningNow = t.optString("state") == "running"
+            run.isEnabled = !runningNow
+            if (t.length() == 0) return@watchTask
+            status.text = t.optString("title") + ": " + t.optString("status")
+            result.removeAllViews()
+            t.optJSONObject("output")?.let { renderResult(result, it) }
+        }
 
+        button("Watch the cloud phone live") { startActivity(android.content.Intent(this@MainActivity, LiveActivity::class.java)) }
         button("WhatsApp (test accounts only)") { whatsAppScreen() }
-        button("Stop the cloud phone now") { bg { runCatching { client.stop(deviceId!!) }; ui { phone.text = "Phone: stopping" } } }
+        button("Stop the cloud phone now") { if (TaskService.isRunning(this@MainActivity)) { toastLike("A task is running on it."); return@button }; bg { runCatching { client.stop(deviceId!!) }; ui { phone.text = "Phone: stopping" } } }
         button("Change cloud phone") { prefs.edit().remove("device_id").apply(); route() }
         button("Remove my key") {
             AlertDialog.Builder(this@MainActivity).setMessage("Remove your Mobilerun key from this phone? Your cloud phone stays in your Mobilerun account.")
@@ -245,40 +261,6 @@ class MainActivity : Activity() {
         return try {
             lm.getProviders(true).mapNotNull { lm.getLastKnownLocation(it) }.maxByOrNull { it.time }?.let { it.latitude to it.longitude }
         } catch (_: SecurityException) { null }
-    }
-
-    /** Wake -> place the phone at the user's location -> run the task through India -> poll -> always stop. */
-    private fun runErrand(kind: ErrandKind, query: String, city: String, useLocation: Boolean, progress: (String) -> Unit, done: (String, JSONObject?) -> Unit): Unit = bg {
-        val c = client
-        val id = deviceId!!
-        var taskId: String? = null
-        try {
-            c.wake(id)
-            if (useLocation) lastLocation()?.let { (lat, lng) -> c.setLocation(id, lat, lng) }
-            progress("Working on it…")
-            taskId = c.runTask(Errands.taskBody(id, kind, query, city), "agentrun-beta-${UUID.randomUUID()}")
-            val deadline = System.currentTimeMillis() + 11 * 60_000
-            var st = JSONObject().put("status", "queued")
-            while (st.optString("status") !in setOf("completed", "failed", "cancelled") && System.currentTimeMillis() < deadline) {
-                Thread.sleep(5000)
-                st = c.taskStatus(taskId)
-                progress("Working on it… step ${st.optInt("steps")}")
-            }
-            val s = st.optString("status")
-            when {
-                s == "completed" && st.opt("succeeded") != false -> {
-                    val out = st.optJSONObject("output")
-                    done(out?.optString("summary")?.takeIf { it.isNotEmpty() } ?: st.optString("message", "Done."), out)
-                }
-                s in setOf("failed", "cancelled") -> done("The errand didn't finish: ${st.optString("message", s)}", null)
-                else -> { runCatching { c.cancelTask(taskId) }; done("The errand took too long and was stopped.", null) }
-            }
-        } catch (e: Exception) {
-            taskId?.let { t -> runCatching { c.cancelTask(t) } }
-            done("Couldn't run the errand: ${errorText(e)}", null)
-        } finally {
-            runCatching { c.stop(id) }
-        }
     }
 
     private fun renderResult(into: LinearLayout, out: JSONObject) {
@@ -314,7 +296,7 @@ class MainActivity : Activity() {
     private fun whatsAppScreen(): Unit = page {
         title("WhatsApp")
         body("Test accounts only. Linking WhatsApp to the cloud phone gives that phone access to all chats of that account.", muted = true)
-        body("Setup once: install WhatsApp on the cloud phone and link it as a companion device (scan its QR code from the real phone). Use the web console's live phone view for this.", muted = true)
+        body("Setup once: install WhatsApp on the cloud phone and link it as a companion device (scan its QR code from the real phone). Use the live phone view for this.", muted = true)
 
         val contacts = loadContacts()
         val list = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
@@ -350,26 +332,31 @@ class MainActivity : Activity() {
                     .setMessage(intent.readback + "\n\nNumber: " + intent.contact.phone)
                     .setNegativeButton("Cancel", null)
                     .setPositiveButton("Send") { _, _ ->
-                        prepare.isEnabled = false
-                        status.text = "Waking your cloud phone (about 30 s)…"
-                        bg {
-                            val c = client
-                            val id = deviceId!!
-                            val r = try {
-                                c.wake(id)
-                                ui { status.text = "Sending…" }
-                                WhatsApp.send(c, id, intent.contact, intent.text)
-                            } catch (e: Exception) {
-                                SendResult("not_sent", "Couldn't reach your cloud phone: ${errorText(e)}. Nothing was sent.")
-                            } finally {
-                                runCatching { c.stop(id) }
-                            }
-                            ui { status.text = r.say; prepare.isEnabled = true; if (r.status == "sent") ask.setText("") }
-                        }
+                        if (TaskService.isRunning(this@MainActivity)) { toastLike("A task is already running."); return@setPositiveButton }
+                        TaskService.start(this@MainActivity, android.content.Intent(TaskService.ACTION_WHATSAPP)
+                            .putExtra(TaskService.EXTRA_TITLE, "WhatsApp to ${intent.contact.name}")
+                            .putExtra(TaskService.EXTRA_NAME, intent.contact.name)
+                            .putExtra(TaskService.EXTRA_PHONE, intent.contact.phone)
+                            .putExtra(TaskService.EXTRA_TEXT, intent.text))
+                        ask.setText("")
+                        status.text = "Sending in the background. You'll get a notification."
                     }.show()
             }
         }
+        watchTask { t -> if (t.optString("title").startsWith("WhatsApp")) status.text = t.optString("status") }
+        button("Watch the cloud phone live") { startActivity(android.content.Intent(this@MainActivity, LiveActivity::class.java)) }
         button("Back") { route() }
+    }
+
+    private var taskListener: android.content.SharedPreferences.OnSharedPreferenceChangeListener? = null
+
+    /** Calls [show] now and whenever the background task changes, on the main thread. */
+    private fun watchTask(show: (JSONObject) -> Unit) {
+        taskListener?.let { prefs.unregisterOnSharedPreferenceChangeListener(it) }
+        val l = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, k -> if (k == "task") ui { show(TaskService.task(this)) } }
+        taskListener = l
+        prefs.registerOnSharedPreferenceChangeListener(l)
+        show(TaskService.task(this))
     }
 
     private fun toastLike(msg: String) = android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()

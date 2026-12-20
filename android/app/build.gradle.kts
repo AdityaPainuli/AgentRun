@@ -10,8 +10,10 @@ android {
         applicationId = "app.agentrun.beta"
         minSdk = 29
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.2.0-beta"
+        versionCode = 3
+        versionName = "0.3.0-beta"
+        // Live view ships native video code per chip type; beta targets modern 64-bit ARM phones only.
+        ndk { abiFilters += "arm64-v8a" }
     }
 
     buildTypes {
@@ -26,4 +28,8 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+}
+
+dependencies {
+    implementation("ai.mobilerun:mobilerun-stream-android:0.1.0")
 }
