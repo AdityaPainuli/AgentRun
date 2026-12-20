@@ -360,3 +360,8 @@ test("AnthropicLlm sends the key in a header, retries once on 5xx, never leaks t
   assert.ok(!String(err.message).includes("sk-test"));
   assert.ok(!JSON.stringify(llm).includes("sk-test"), "key not serialised");
 });
+
+test("rule planner: 'on WhatsApp' ends the name", () => {
+  const steps = rulePlan("send a message to Aditya Pancholi on WhatsApp I will be there in 5 minutes", []).steps;
+  assert.deepEqual(steps.map((s) => s.args), [{ to: "Aditya Pancholi", message: "I will be there in 5 minutes" }]);
+});

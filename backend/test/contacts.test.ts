@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { WhatsAppContactFinder, nameMatches } from "../src/contacts.ts";
+import { WhatsAppContactFinder, matchesOnScreen, nameMatches } from "../src/contacts.ts";
 import type { UiNode, UiState } from "../src/mobilerun.ts";
 import { FakePhone } from "./fake-phone.ts";
 
@@ -182,4 +182,15 @@ test("step budget running out after results still returns the names", async () =
   const r = await new WhatsAppContactFinder(p, { ...fast, maxSteps: 9 }).find("d", "Kabir");
   assert.deepEqual(r, { status: "ok", matches: [{ name: "Kabir Singh", lastChat: "Yesterday" }] });
   assert.deepEqual(p.stack, ["main"]);
+});
+
+test("row names come from the title text, not the avatar's 'picture' label", () => {
+  const node = (o: Partial<UiNode>): UiNode => ({ text: "", contentDescription: "", resourceId: "", className: "", isClickable: false, isEditable: false, children: [], ...o } as UiNode);
+  const row = node({ isClickable: true, boundsInScreen: { left: 0, top: 400, right: 1080, bottom: 560 }, children: [
+    node({ contentDescription: "Aditya Painuli picture", boundsInScreen: { left: 0, top: 400, right: 140, bottom: 560 } }),
+    node({ text: "Aditya Painuli", boundsInScreen: { left: 160, top: 410, right: 700, bottom: 470 } }),
+    node({ text: "Yesterday", boundsInScreen: { left: 800, top: 410, right: 1000, bottom: 470 } }),
+  ] });
+  const state = { a11y_tree: node({ children: [row] }), phone_state: { packageName: "com.whatsapp" } } as unknown as UiState;
+  assert.deepEqual(matchesOnScreen(state, "Aditya").map((m) => m.name), ["Aditya Painuli"]);
 });

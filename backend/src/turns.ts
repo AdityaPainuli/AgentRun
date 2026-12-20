@@ -324,7 +324,14 @@ export class TurnEngine {
       this.searching.delete(rec.user.id);
     }
     if (FINAL.has(rec.turn.status)) return true;
-    if (res.status === "error") { this.fail(rec, "contact_search_failed", "I couldn't search WhatsApp on your cloud phone. Nothing was sent."); return true; }
+    if (res.status === "error") {
+      console.error(`[turn ${rec.turn.id}] contact search: ${res.reason}`);
+      const why = res.reason === "whatsapp_not_installed" ? "WhatsApp isn't installed on your cloud phone."
+        : res.reason === "whatsapp_signed_out" ? "WhatsApp isn't signed in on your cloud phone."
+        : "I couldn't search WhatsApp on your cloud phone.";
+      this.fail(rec, `contact_search_failed:${res.reason}`, `${why} Nothing was sent.`);
+      return true;
+    }
 
     const withPhone = res.matches.filter((m) => m.phone && toWaNumber(m.phone));
     if (res.matches.length === 1 && withPhone.length === 1) {

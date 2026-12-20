@@ -30,6 +30,7 @@ class Stop extends Error {
 }
 
 const label = (n: UiNode) => (n.text || n.contentDescription || "").trim();
+const PICTURE = /\b(profile )?(picture|photo)$/i;
 const center = (n: UiNode) => {
   const b = n.boundsInScreen!;
   return { x: Math.round((b.left + b.right) / 2), y: Math.round((b.top + b.bottom) / 2) };
@@ -84,14 +85,54 @@ function rowsOf(state: UiState): Row[] {
     if (!texts.length) continue;
     // The innermost clickable container is the row.
     if (flatten(n).some((c) => c !== n && c.isClickable && textsUnder(c).length)) continue;
-    const titleNode = texts.find((t) => NAME_ID.test(t.resourceId || "")) ?? texts[0];
+    // Avatars carry a "<name> picture" description; the title is the first real text, not that.
+    const named = texts.filter((t) => !PICTURE.test(label(t)));
+    const titleNode = named.find((t) => NAME_ID.test(t.resourceId || "")) ?? named.find((t) => (t.text || "").trim()) ?? named[0];
+    if (!titleNode) continue;
     rows.push({ node: n, title: label(titleNode), texts });
   }
   return rows;
 }
 
+const WA_ID = (n: UiNode, id: string) => (n.resourceId || "") === `${WHATSAPP}:id/${id}`;
+
+/** WhatsApp's own result layout: chat rows (`conversations_row_contact_name`) and People rows (`name` + `subtitle`).
+ *  Group chats show the sender before the last message ("Aditya: …"), so those rows are skipped. */
+function matchesById(state: UiState, name: string): (ContactMatch & { row: UiNode })[] | undefined {
+  const nodes = flatten(state.a11y_tree).filter((n) => n.boundsInScreen);
+  const titles = nodes.filter((n) => WA_ID(n, "conversations_row_contact_name") || WA_ID(n, "name"));
+  if (!titles.length) return undefined;
+  const messagesHeader = nodes.find((n) => /^messages$/i.test(label(n)));
+  const bottom = messagesHeader?.boundsInScreen?.top ?? Infinity;
+  const sorted = [...titles].sort((a, b) => a.boundsInScreen!.top - b.boundsInScreen!.top);
+  const out: (ContactMatch & { row: UiNode })[] = [];
+  for (const [i, t] of sorted.entries()) {
+    const top = t.boundsInScreen!.top;
+    if (top >= bottom) break;
+    const next = sorted[i + 1]?.boundsInScreen!.top ?? Math.min(bottom, top + 260);
+    const inRow = nodes.filter((n) => n.boundsInScreen!.top >= top - 20 && n.boundsInScreen!.top < next - 20);
+    if (inRow.some((n) => WA_ID(n, "msg_from_tv") && !/^you\b/i.test(label(n)))) continue;
+    const title = label(t);
+    let shown = title;
+    let phone: string | undefined;
+    if (looksLikePhone(title)) {
+      const alias = inRow.map(label).find((x) => /^~/.test(x) && nameMatches(x, name));
+      if (!alias) continue;
+      phone = title;
+      shown = alias.replace(/^~\s*/, "");
+    } else if (!nameMatches(title, name)) continue;
+    if (out.some((m) => m.name === shown && (m.phone ?? "") === (phone ?? ""))) continue;
+    const date = inRow.find((n) => WA_ID(n, "conversations_row_date"));
+    out.push({ name: shown, ...(phone ? { phone } : {}), ...(date ? { lastChat: label(date) } : {}), row: t });
+    if (out.length >= MAX_MATCHES) break;
+  }
+  return out;
+}
+
 /** Search result rows whose title (or, for unsaved numbers, the shown profile name) matches `name`. */
 export function matchesOnScreen(state: UiState, name: string): (ContactMatch & { row: UiNode })[] {
+  const byId = matchesById(state, name);
+  if (byId) return byId;
   const out: (ContactMatch & { row: UiNode })[] = [];
   for (const r of rowsOf(state)) {
     let shown = r.title;
@@ -126,7 +167,7 @@ export class WhatsAppContactFinder implements ContactFinder {
   private opts: Required<FinderOptions>;
   constructor(api: PhoneApi, opts: FinderOptions = {}) {
     this.api = api;
-    this.opts = { timeoutMs: 45_000, maxSteps: 60, settleMs: 1500, pollMs: 1000, cleanupMs: 10_000, ...opts };
+    this.opts = { timeoutMs: 90_000, maxSteps: 60, settleMs: 1500, pollMs: 1000, cleanupMs: 10_000, ...opts };
   }
 
   async find(deviceId: string, name: string): Promise<FindResult> {
@@ -134,10 +175,24 @@ export class WhatsAppContactFinder implements ContactFinder {
     const run = new Run(this.api, deviceId, this.opts, Date.now() + this.opts.timeoutMs, this.opts.maxSteps);
     let found: ContactMatch[] | undefined;
     try {
-      const installed = await run.do(() => this.api.packages(deviceId));
+      // Right after a resume the phone reports "ready" a few seconds before it can answer; retry briefly.
+      let installed: string[] | undefined;
+      for (let i = 0; !installed; i++) {
+        if (i) await sleep(2500);
+        installed = await run.do(() => this.api.packages(deviceId)).catch((e) => { if (e instanceof Stop || i >= 3) throw e; return undefined; });
+      }
       if (!installed.includes(WHATSAPP)) return { status: "error", reason: "whatsapp_not_installed" };
-      await run.toMain();
-      const hits = await run.search(name);
+      // After a cold wake WhatsApp can show its chat list and then drop back to the home screen; start over then.
+      let hits: (ContactMatch & { row: UiNode })[] | undefined;
+      for (let attempt = 0; !hits; attempt++) {
+        try {
+          await run.toMain();
+          hits = await run.search(name);
+        } catch (e) {
+          if (!(e instanceof Stop) || attempt >= 2 || !["search_unavailable", "whatsapp_not_open"].includes(e.reason)) throw e;
+          await sleep(3000);
+        }
+      }
       found = hits.map(({ row: _row, ...m }) => m);
       for (const [i, m] of found.entries()) {
         if (m.phone) continue;
@@ -148,6 +203,7 @@ export class WhatsAppContactFinder implements ContactFinder {
     } catch (e) {
       // Running out of time while looking up numbers still returns the names; the caller asks for the rest.
       if (found) return { status: "ok", matches: found };
+      if (!(e instanceof Stop)) console.error(`[contacts] ${e instanceof MobilerunError ? `phone_error ${e.status} ${e.code}` : e instanceof Error ? `${e.name}: ${e.message}` : "error"}`);
       return { status: "error", reason: e instanceof Stop ? e.reason : e instanceof MobilerunError ? "phone_error" : "unexpected_error" };
     } finally {
       await run.cleanup(this.opts.cleanupMs);
@@ -200,13 +256,14 @@ class Run {
   async toMain(): Promise<UiState> {
     await this.do(() => this.api.startApp(this.id, WHATSAPP));
     await this.wait(this.o.settleMs);
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 8; i++) {
       const state = await this.read();
       if (isSignedOut(state)) throw new Stop("whatsapp_signed_out");
       if (isMainScreen(state)) return state;
       if (state.phone_state?.packageName !== WHATSAPP) {
-        if (i > 0) await this.do(() => this.api.startApp(this.id, WHATSAPP));
-        else throw new Stop("whatsapp_not_open");
+        // Right after a wake WhatsApp can take several seconds to come up, and the first launch is sometimes dropped.
+        if (i % 2 === 1) await this.do(() => this.api.startApp(this.id, WHATSAPP));
+        if (i === 7) throw new Stop("whatsapp_not_open");
       } else {
         await this.back();
       }
@@ -220,9 +277,12 @@ class Run {
     const entry = searchEntry(state);
     if (!entry) throw new Stop("search_unavailable");
     await this.tapNode(entry);
-    await this.wait(this.o.settleMs);
-    state = await this.read();
-    const field = searchField(state);
+    let field: UiNode | undefined;
+    for (let i = 0; i < 4 && !field; i++) {
+      await this.wait(this.o.settleMs);
+      state = await this.read();
+      field = searchField(state);
+    }
     if (!field) throw new Stop("search_unavailable");
     if (!state.phone_state?.isEditable) await this.tapNode(field);
     await this.do(() => this.api.typeText(this.id, name.trim(), true));

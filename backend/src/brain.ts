@@ -232,6 +232,9 @@ function knownNames(memory: MemoryItem[]): string[] {
 function splitWho(rest: string, memory: MemoryItem[]): { who: string; text: string } | null {
   const m = rest.match(SPLIT);
   if (m?.groups) return { who: m.groups.who.trim(), text: m.groups.text.trim() };
+  // "Aditya Pancholi on WhatsApp I'll be there": the app name marks where the name ends.
+  const on = rest.match(/^(?<who>.+?)\s+(?:on|via|over)\s+whats\s?app[,:]?\s+(?<text>.+)$/i);
+  if (on?.groups) return { who: on.groups.who.trim(), text: on.groups.text.trim() };
   const lower = rest.toLowerCase();
   for (const name of knownNames(memory)) {
     const n = name.toLowerCase();
