@@ -84,6 +84,10 @@ export interface PhoneApi {
   runTask(req: TaskRequest, idempotencyKey: string): Promise<{ id: string; status: TaskStatus }>;
   taskStatus(taskId: string): Promise<TaskStatusInfo>;
   cancelTask(taskId: string): Promise<void>;
+  /** Types into the focused field (POST /devices/{id}/keyboard). */
+  typeText(id: string, text: string, clear?: boolean): Promise<void>;
+  /** Launches an app's main activity (PUT /devices/{id}/apps/{packageName}). */
+  startApp(id: string, packageName: string): Promise<void>;
 }
 
 export class Mobilerun implements PhoneApi {
@@ -156,6 +160,9 @@ export class Mobilerun implements PhoneApi {
 
   taskStatus(taskId: string) { return this.call<TaskStatusInfo>("GET", `/tasks/${taskId}/status`); }
   async cancelTask(taskId: string) { await this.call("POST", `/tasks/${taskId}/cancel`); }
+
+  async typeText(id: string, text: string, clear = false) { await this.call("POST", `/devices/${id}/keyboard`, { text, clear }); }
+  async startApp(id: string, packageName: string) { await this.call("PUT", `/devices/${id}/apps/${encodeURIComponent(packageName)}`, {}); }
 }
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

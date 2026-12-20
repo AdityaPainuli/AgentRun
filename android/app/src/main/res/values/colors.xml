@@ -1,0 +1,5 @@
+<resources>
+    <color name="dot_bg">#10131A</color>
+    <color name="dot_panel">#1C2130</color>
+    <color name="dot_accent">#5B7CFF</color>
+</resources>

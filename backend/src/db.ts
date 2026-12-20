@@ -56,6 +56,18 @@ export class Db {
         ready_ms INTEGER,
         at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS memory (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        detail TEXT,
+        data_json TEXT,
+        source TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS memory_user ON memory (user_id, updated_at);
     `);
   }
 

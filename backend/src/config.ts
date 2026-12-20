@@ -21,6 +21,8 @@ const env = (k: string, d = "") => (process.env[k] ?? file[k] ?? d).trim();
 export const config = {
   mobilerunApiKey: env("MOBILERUN_API_KEY"),
   mobilerunBaseUrl: env("MOBILERUN_BASE_URL", "https://api.mobilerun.ai/v1"),
+  /** Optional. Without it, Dot plans requests with simple rules instead of the model. */
+  anthropicApiKey: env("ANTHROPIC_API_KEY"),
   port: Number(env("PORT", "8787")),
   dbPath: resolve(root, env("DB_PATH", "./data/agentrun.db")),
   inviteCodes: env("INVITE_CODES").split(",").map((s) => s.trim()).filter(Boolean),

@@ -14,9 +14,14 @@ android {
         versionName = "0.3.0-beta"
         // Live view ships native video code per chip type; beta targets modern 64-bit ARM phones only.
         ndk { abiFilters += "arm64-v8a" }
+        manifestPlaceholders["cleartext"] = "false"
     }
 
     buildTypes {
+        debug {
+            // Lets debug builds reach a Dot backend on the local network over plain http.
+            manifestPlaceholders["cleartext"] = "true"
+        }
         release {
             isMinifyEnabled = false
             // Beta: signed with the debug key so testers can sideload it.

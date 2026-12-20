@@ -43,6 +43,9 @@ export type ErrandKind = "price_compare" | "track_order" | "medicine_prices" | "
 export interface ErrandResult {
   requestId: string;
   kind: ErrandKind;
+  /** Only on the start response: the city used and whether it was typed or worked out from this device's location. */
+  city?: string | null;
+  citySource?: "typed" | "device_location" | null;
   status: "running" | "completed" | "failed" | "timed_out";
   summary?: string;
   output?: { summary?: string; results?: Record<string, unknown>[]; orders?: Record<string, unknown>[] } | null;

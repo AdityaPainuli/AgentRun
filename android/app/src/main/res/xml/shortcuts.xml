@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="tell_dot"
+        android:enabled="true"
+        android:icon="@drawable/ic_dot"
+        android:shortcutShortLabel="@string/tell_dot">
+        <intent
+            android:action="app.agentrun.TELL_DOT"
+            android:targetPackage="app.agentrun.beta"
+            android:targetClass="app.agentrun.TellDotActivity" />
+    </shortcut>
+</shortcuts>

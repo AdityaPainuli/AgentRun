@@ -60,6 +60,16 @@ export class FakePhone implements PhoneApi {
   taskStatuses: TaskStatusInfo[] = [{ status: "completed", succeeded: true, message: "done", output: { summary: "ok", results: [] } }];
   async setLocation(_id: string, latitude: number, longitude: number) { this.locations.push({ latitude, longitude }); }
   async runTask(req: TaskRequest) { this.tasks.push(req); return { id: `task-${this.tasks.length}`, status: "queued" as const }; }
-  async taskStatus(): Promise<TaskStatusInfo> { return this.taskStatuses.length > 1 ? this.taskStatuses.shift()! : this.taskStatuses[0]; }
+  /** Number of upcoming taskStatus calls that throw, like a network blip. */
+  statusErrors = 0;
+  async taskStatus(): Promise<TaskStatusInfo> {
+    if (this.statusErrors > 0) { this.statusErrors--; throw new TypeError("fetch failed"); }
+    return this.taskStatuses.length > 1 ? this.taskStatuses.shift()! : this.taskStatuses[0];
+  }
   async cancelTask(id: string) { this.cancelled.push(id); }
+
+  typed: string[] = [];
+  started: string[] = [];
+  async typeText(_id: string, text: string) { this.typed.push(text); }
+  async startApp(_id: string, pkg: string) { this.started.push(pkg); }
 }

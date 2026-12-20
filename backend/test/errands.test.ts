@@ -65,9 +65,9 @@ test("price comparison runs in India at the user's location, then stops the phon
 
 test("a repeated request ID returns the same errand, no second task", async () => {
   const s = await start();
-  await s.call("POST", "/v1/errands", { requestId: "e2", kind: "medicine_prices", query: "Dolo 650" });
+  await s.call("POST", "/v1/errands", { requestId: "e2", kind: "medicine_prices", query: "Dolo 650", city: "Delhi" });
   await until(s.call, "e2");
-  const again = await s.call("POST", "/v1/errands", { requestId: "e2", kind: "medicine_prices", query: "Dolo 650" });
+  const again = await s.call("POST", "/v1/errands", { requestId: "e2", kind: "medicine_prices", query: "Dolo 650", city: "Delhi" });
   assert.equal(again.body.status, "completed");
   assert.equal(s.phone.tasks.length, 1);
   s.close();
@@ -88,5 +88,40 @@ test("bad input is rejected", async () => {
   const s = await start();
   assert.equal((await s.call("POST", "/v1/errands", { requestId: "e4", kind: "buy_stuff", query: "x" })).status, 400);
   assert.equal((await s.call("POST", "/v1/errands", { requestId: "e5", kind: "price_compare", query: "x", location: { latitude: "a" } })).status, 400);
+  s.close();
+});
+
+test("ticket and medicine errands need a city and pick it by hand", async () => {
+  const s = await start();
+  const r = await s.call("POST", "/v1/errands", { requestId: "e6", kind: "ticket_options", query: "comedy tonight" });
+  assert.equal(r.status, 400);
+  assert.equal(r.body.error.code, "city_required");
+  const spec = buildErrand("ticket_options", { query: "comedy tonight", city: "Delhi" });
+  assert.match(spec.task, /pick Delhi by hand/);
+  assert.match(spec.task, /Don't allow/);
+  s.close();
+});
+
+test("city comes from the device location when not typed", async () => {
+  const s = await start();
+  const r = await s.call("POST", "/v1/errands", { requestId: "e7", kind: "ticket_options", query: "comedy tonight", location: { latitude: 28.566, longitude: 77.233 } });
+  assert.equal(r.status, 202);
+  assert.equal(r.body.city, "Delhi");
+  assert.equal(r.body.citySource, "device_location");
+  await until(s.call, "e7");
+  assert.match(s.phone.tasks.at(-1)!.task, /pick Delhi by hand/);
+  const far = await s.call("POST", "/v1/errands", { requestId: "e8", kind: "ticket_options", query: "x", location: { latitude: 51.5, longitude: -0.12 } });
+  assert.equal(far.body.error.code, "city_required");
+  s.close();
+});
+
+test("brief status-check failures don't abandon a running errand", async () => {
+  const s = await start();
+  s.phone.statusErrors = 3;
+  s.phone.taskStatuses = [{ status: "running" }, { status: "completed", succeeded: true, output: { summary: "found 4 shows", results: [] } }];
+  await s.call("POST", "/v1/errands", { requestId: "e9", kind: "price_compare", query: "x" });
+  const done = await until(s.call, "e9");
+  assert.equal(done.status, "completed");
+  assert.equal(s.phone.cancelled.length, 0);
   s.close();
 });

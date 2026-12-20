@@ -1,0 +1,9 @@
+<resources>
+    <style name="DotPanel" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/dot_bg</item>
+        <item name="android:statusBarColor">@color/dot_bg</item>
+        <item name="android:navigationBarColor">@color/dot_panel</item>
+        <item name="android:colorAccent">@color/dot_accent</item>
+    </style>
+    <style name="DotTrampoline" parent="@android:style/Theme.Translucent.NoTitleBar" />
+</resources>

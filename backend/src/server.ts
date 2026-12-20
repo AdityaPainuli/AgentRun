@@ -13,6 +13,19 @@
 //   POST   /v1/errands              { requestId, kind, query, city?, location? } -> starts a read-only errand (202)
 //   GET    /v1/errands/:requestId                                         -> running, or the result
 //   GET    /v1/metrics                                                    -> counts, timings, estimated minutes
+//
+// Dot assistant layer (shapes in contracts.ts):
+//   POST   /v1/turns                { requestId, text, source, location? } -> Turn (202 while working)
+//   GET    /v1/turns?active=1                                             -> { turns: Turn[] } newest first
+//   GET    /v1/turns/:id                                                  -> Turn
+//   POST   /v1/turns/:id/answer     { questionId, optionId?, text? }      -> Turn
+//   POST   /v1/turns/:id/confirm    { actionId, decision, editedMessage? } -> Turn
+//   POST   /v1/turns/:id/cancel                                           -> Turn
+//   POST   /v1/turns/:id/remember   { proposalId, accept }                -> Turn
+//   GET    /v1/memory                                                     -> { items: MemoryItem[] }
+//   POST   /v1/memory               { kind, title, detail?, data? }       -> MemoryItem
+//   PATCH  /v1/memory/:id           { title?, detail?, data? }            -> MemoryItem
+//   DELETE /v1/memory/:id                                                 -> { ok: true }
 
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -21,7 +34,14 @@ import { Db } from "./db.ts";
 import { Mobilerun, MobilerunError, type PhoneApi } from "./mobilerun.ts";
 import { Agent, type AgentOptions, type User } from "./agent.ts";
 import type { Contact } from "./intent.ts";
-import { ERRAND_KINDS, type ErrandKind } from "./errands.ts";
+import { ERRAND_KINDS, NEEDS_CITY, type ErrandKind } from "./errands.ts";
+import { cityFor } from "./cities.ts";
+import type { ContactFinder, Llm, TurnSource } from "./contracts.ts";
+import { SqliteMemoryStore, validateMemoryInput, validateMemoryPatch } from "./memory.ts";
+import { WhatsAppContactFinder } from "./contacts.ts";
+import { Brain } from "./brain.ts";
+import { AnthropicLlm } from "./llm.ts";
+import { TurnEngine, TurnError } from "./turns.ts";
 
 class HttpError extends Error {
   status: number;
@@ -61,8 +81,55 @@ function contactsFrom(v: unknown): Contact[] {
   return v.map((c, i) => ({ name: str(c?.name, `contacts[${i}].name`, 80), phone: str(c?.phone, `contacts[${i}].phone`, 32) }));
 }
 
-export function buildServer(api: PhoneApi, db: Db, inviteCodes: string[], agentOpts: AgentOptions = { resumeTimeoutMs: config.resumeTimeoutMs, idleTimeoutMinutes: config.idleTimeoutMinutes }) {
+const TURN_SOURCES: TurnSource[] = ["app", "lock_screen", "earbud"];
+
+const optStr = (v: unknown, field: string, max: number): string | undefined => {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== "string" || v.length > max) throw new HttpError(400, "bad_request", `${field} must be text up to ${max} characters.`);
+  return v;
+};
+
+function locationFrom(v: unknown): { latitude: number; longitude: number } | undefined {
+  if (v === undefined || v === null) return undefined;
+  const { latitude, longitude } = v as { latitude?: unknown; longitude?: unknown };
+  if (typeof latitude !== "number" || typeof longitude !== "number" || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) {
+    throw new HttpError(400, "bad_location", "location needs numeric latitude and longitude.");
+  }
+  return { latitude, longitude };
+}
+
+/** Wraps a validator that throws plain Errors so its message comes back as a 400. */
+function valid<T>(fn: () => T): T {
+  try {
+    return fn();
+  } catch (e) {
+    throw new HttpError(400, "bad_request", e instanceof Error ? e.message : "Invalid request.");
+  }
+}
+
+export interface ServerDeps {
+  /** null forces the rule planner; omitted uses ANTHROPIC_API_KEY when set. */
+  llm?: Llm | null;
+  contacts?: ContactFinder;
+  turnPollMs?: number;
+}
+
+export function buildServer(
+  api: PhoneApi,
+  db: Db,
+  inviteCodes: string[],
+  agentOpts: AgentOptions = { resumeTimeoutMs: config.resumeTimeoutMs, idleTimeoutMinutes: config.idleTimeoutMinutes },
+  deps: ServerDeps = {},
+) {
   const agent = new Agent(api, db, agentOpts);
+  const memory = new SqliteMemoryStore(db);
+  const llm = deps.llm !== undefined ? deps.llm : config.anthropicApiKey ? new AnthropicLlm(config.anthropicApiKey) : null;
+  const turns = new TurnEngine({
+    agent, db, memory,
+    contacts: deps.contacts ?? new WhatsAppContactFinder(api),
+    brain: new Brain(llm),
+    pollMs: deps.turnPollMs,
+  });
 
   const auth = (req: IncomingMessage): User => {
     const m = (req.headers.authorization ?? "").match(/^Bearer\s+(.+)$/);
@@ -153,18 +220,17 @@ export function buildServer(api: PhoneApi, db: Db, inviteCodes: string[], agentO
       const b = await readJson(req);
       const kind = b.kind as ErrandKind;
       if (!ERRAND_KINDS.includes(kind)) throw new HttpError(400, "bad_kind", `kind must be one of ${ERRAND_KINDS.join(", ")}.`);
-      const loc = b.location as { latitude?: unknown; longitude?: unknown } | undefined;
-      let location: { latitude: number; longitude: number } | undefined;
-      if (loc !== undefined) {
-        const { latitude, longitude } = loc ?? {};
-        if (typeof latitude !== "number" || typeof longitude !== "number" || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) {
-          throw new HttpError(400, "bad_location", "location needs numeric latitude and longitude.");
-        }
-        location = { latitude, longitude };
+      const location = locationFrom(b.location);
+      // City: what the user typed wins, otherwise worked out from their device's location.
+      const typed = typeof b.city === "string" && b.city.trim() ? b.city.trim().slice(0, 60) : undefined;
+      const city = typed ?? (location ? cityFor(location.latitude, location.longitude) ?? undefined : undefined);
+      if (NEEDS_CITY.includes(kind) && !city) {
+        throw new HttpError(400, "city_required", location
+          ? "Couldn't tell your city from your location. Please name it."
+          : "Share your location or name your city: sites can't detect the cloud phone's location.");
       }
-      const r = agent.startErrand(user, str(b.requestId, "requestId", 100), kind,
-        { query: str(b.query, "query", 300), city: typeof b.city === "string" ? b.city.slice(0, 60) : undefined }, location);
-      return send(r.status === "running" ? 202 : 200, r);
+      const r = agent.startErrand(user, str(b.requestId, "requestId", 100), kind, { query: str(b.query, "query", 300), city }, location);
+      return send(r.status === "running" ? 202 : 200, { ...r, city: city ?? null, citySource: typed ? "typed" : city ? "device_location" : null });
     }
 
     const errand = p.match(/^\/v1\/errands\/([^/]+)$/);
@@ -176,13 +242,82 @@ export function buildServer(api: PhoneApi, db: Db, inviteCodes: string[], agentO
 
     if (req.method === "GET" && p === "/v1/metrics") return send(200, { metrics: db.metrics(user.id) });
 
+    if (p === "/v1/turns") {
+      if (req.method === "GET") return send(200, { turns: turns.list(user, url.searchParams.get("active") === "1") });
+      if (req.method === "POST") {
+        const b = await readJson(req);
+        const source = b.source as TurnSource;
+        if (!TURN_SOURCES.includes(source)) throw new HttpError(400, "bad_source", `source must be one of ${TURN_SOURCES.join(", ")}.`);
+        const turn = turns.create(user, {
+          requestId: str(b.requestId, "requestId", 100),
+          text: str(b.text, "text", 1000),
+          source,
+          location: locationFrom(b.location),
+        });
+        return send(turn.status === "planning" || turn.status === "running" ? 202 : 200, turn);
+      }
+    }
+
+    const turnRoute = p.match(/^\/v1\/turns\/([^/]+)(?:\/(answer|confirm|cancel|remember))?$/);
+    if (turnRoute) {
+      const id = decodeURIComponent(turnRoute[1]);
+      const op = turnRoute[2];
+      if (req.method === "GET" && !op) return send(200, turns.get(user, id));
+      if (req.method === "POST" && op === "answer") {
+        const b = await readJson(req);
+        return send(200, turns.answer(user, id, {
+          questionId: str(b.questionId, "questionId", 100),
+          optionId: optStr(b.optionId, "optionId", 100),
+          text: optStr(b.text, "text", 300),
+        }));
+      }
+      if (req.method === "POST" && op === "confirm") {
+        const b = await readJson(req);
+        if (b.decision !== "send" && b.decision !== "cancel") throw new HttpError(400, "bad_decision", "decision must be send or cancel.");
+        return send(200, turns.confirm(user, id, {
+          actionId: str(b.actionId, "actionId", 100),
+          decision: b.decision,
+          editedMessage: optStr(b.editedMessage, "editedMessage", 1000),
+        }));
+      }
+      if (req.method === "POST" && op === "cancel") return send(200, turns.cancel(user, id));
+      if (req.method === "POST" && op === "remember") {
+        const b = await readJson(req);
+        if (typeof b.accept !== "boolean") throw new HttpError(400, "bad_request", "accept must be true or false.");
+        return send(200, turns.remember(user, id, { proposalId: str(b.proposalId, "proposalId", 100), accept: b.accept }));
+      }
+    }
+
+    if (p === "/v1/memory") {
+      if (req.method === "GET") return send(200, { items: memory.list(user.id) });
+      if (req.method === "POST") {
+        const b = await readJson(req);
+        return send(201, valid(() => memory.add(user.id, validateMemoryInput(b))));
+      }
+    }
+
+    const memRoute = p.match(/^\/v1\/memory\/([^/]+)$/);
+    if (memRoute) {
+      const id = decodeURIComponent(memRoute[1]);
+      if (req.method === "PATCH") {
+        const b = await readJson(req);
+        const item = memory.update(user.id, id, valid(() => validateMemoryPatch(b)));
+        if (!item) throw new HttpError(404, "not_found", "No such memory.");
+        return send(200, item);
+      }
+      if (req.method === "DELETE") {
+        if (!memory.remove(user.id, id)) throw new HttpError(404, "not_found", "No such memory.");
+        return send(200, { ok: true });
+      }
+    }
+
     throw new HttpError(404, "not_found", "No such route.");
   }
 
   return createServer((req, res) => {
     route(req, res).catch((e) => {
       const [status, code, message] =
-        e instanceof HttpError ? [e.status, e.code, e.message]
+        e instanceof HttpError || e instanceof TurnError ? [e.status, e.code, e.message]
         : e instanceof MobilerunError ? [502, e.code, e.message]
         : [500, "internal_error", "Something went wrong."];
       if (status >= 500) console.error(`[${code}]`, e instanceof Error ? e.message : e);

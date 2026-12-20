@@ -178,10 +178,19 @@ export class Agent {
 
       const deadline = Date.now() + (spec.executionTimeout + 60) * 1000;
       let st: TaskStatusInfo = { status: task.status };
+      let pollErrors = 0;
       while (!TERMINAL.includes(st.status) && Date.now() < deadline) {
         await sleep(this.opts.taskPollMs ?? 5000);
-        st = await this.api.taskStatus(taskId);
-        result.steps = st.steps;
+        try {
+          st = await this.api.taskStatus(taskId);
+          pollErrors = 0;
+        } catch (e) {
+          // A failed status check doesn't mean the task failed: the agent keeps running on the phone.
+          if (++pollErrors >= 6) throw e;
+          console.error(`[errand ${result.requestId}] status check failed (${pollErrors}/6): ${e instanceof Error ? e.message : e}`);
+          continue;
+        }
+        result.steps = st.steps ?? undefined;
       }
       if (!TERMINAL.includes(st.status)) {
         await this.api.cancelTask(taskId).catch(() => {});
@@ -193,6 +202,7 @@ export class Agent {
         Object.assign(result, { status: "failed", reason: st.status === "cancelled" ? "cancelled" : "agent_failed", summary: st.message ?? undefined });
       }
     } catch (e) {
+      console.error(`[errand ${result.requestId}] ${e instanceof MobilerunError ? e.code : "error"}: ${e instanceof Error ? e.message : e}`);
       if (taskId) await this.api.cancelTask(taskId).catch(() => {});
       Object.assign(result, { status: "failed", reason: e instanceof MobilerunError ? e.code : "internal_error" });
     } finally {

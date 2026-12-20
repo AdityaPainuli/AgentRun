@@ -21,12 +21,18 @@ export interface TaskSpec {
 
 export const ERRAND_KINDS: ErrandKind[] = ["price_compare", "track_order", "medicine_prices", "ticket_options"];
 
+/** Local results depend on the city; websites' own location detection fails on the cloud phone, so the city is required. */
+export const NEEDS_CITY: ErrandKind[] = ["medicine_prices", "ticket_options"];
+
+const cityStep = (city: string) =>
+  `First set the city to ${city} using the site's own city or location picker. Do not wait for automatic location detection: if the browser asks for location, tap "Don't allow" and pick ${city} by hand.`;
+
 const SAFETY = `You are running a read-only errand on a phone in India for a user who is away from their screen.
 Hard rules, in priority order:
 1. Never buy, order, book, reserve, pay, add to cart, start checkout, subscribe, or confirm anything.
 2. Never sign in, sign up, enter passwords or one-time codes, or type any personal details. If a page needs a login, skip that source and say so.
 3. Never solve CAPTCHAs or bypass bot checks. Skip that source and say so.
-4. Dismiss pop-ups, choose the least-permissive option for cookies, location and notification prompts unless the location is needed for the result.
+4. Dismiss pop-ups and choose the least-permissive option for cookie, location and notification prompts. When a site needs a location, set the city by hand instead.
 5. Report only what you saw on screen, exactly as shown (prices in INR with the ₹ amount). Never guess or fill in a value you did not see. If a source fails, include it with status "unavailable" and the reason.
 6. Prefer the Chrome browser with mobile websites. Use an installed app only if the task names it.`;
 
@@ -67,7 +73,7 @@ export function buildErrand(kind: ErrandKind, input: ErrandInput): TaskSpec {
       };
     case "medicine_prices":
       return {
-        task: `Find the price of "${q}" on Tata 1mg, PharmEasy, Apollo Pharmacy and Netmeds websites${city ? ` for delivery in ${city}` : ""}. For each, note the exact product and pack size, price, and whether a prescription is required. Then say which is cheapest for the same pack size.`,
+        task: `Find the price of "${q}" on the Tata 1mg, PharmEasy, Apollo Pharmacy and Netmeds websites${city ? ` for delivery in ${city}. On each site: ${cityStep(city)}` : "."} For each, note the exact product and pack size, price, and whether a prescription is required. Then say which is cheapest for the same pack size.`,
         systemPrompt: SAFETY,
         outputSchema: sourcesSchema({ product: { type: "string" }, packSize: { type: "string" }, price, prescriptionRequired: { type: ["boolean", "null"] } }),
         maxSteps: 50,
@@ -75,9 +81,9 @@ export function buildErrand(kind: ErrandKind, input: ErrandInput): TaskSpec {
       };
     case "ticket_options":
       return {
-        task: `Find ticket options for "${q}"${city ? ` in ${city}` : ""} on BookMyShow and District by Zomato. List the venues, show times and lowest ticket price you can see. Do not select seats or start a booking.`,
+        task: `The user wants: "${q}". Find matching events${city ? ` in ${city}` : ""} (movies, stand-up comedy, plays, concerts or other events, whichever fits) for today unless they named another date, on the BookMyShow and District by Zomato websites.${city ? ` On each site: ${cityStep(city)}` : ""} Use the site's search or category pages (for example Comedy) rather than location-based "near me" features. List up to 5 events per site with the event name, venue, date and show times, and lowest ticket price you can see. Do not select seats or start a booking.`,
         systemPrompt: SAFETY,
-        outputSchema: sourcesSchema({ venue: { type: "string" }, showTimes: { type: "array", items: { type: "string" } }, lowestPrice: price }),
+        outputSchema: sourcesSchema({ event: { type: "string" }, venue: { type: "string" }, date: { type: "string" }, showTimes: { type: "array", items: { type: "string" } }, lowestPrice: price }),
         maxSteps: 50,
         executionTimeout: 540,
       };

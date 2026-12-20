@@ -1,17 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { DeviceStream } from "@mobilerun/react";
-import { api, ApiError, auth, newId, type Contact, type Device, type ErrandKind, type ErrandResult } from "./api";
+import { api, ApiError, auth, newId, type Contact, type Device, type ErrandKind, type ErrandResult } from "../api";
 
 const errMsg = (e: unknown) => (e instanceof ApiError ? `${e.message} (${e.code})` : e instanceof Error ? e.message : String(e));
 
-export function App() {
+export function ConsoleApp() {
   const [signedIn, setSignedIn] = useState(!!auth.get());
   if (!signedIn) return <SignIn onDone={() => setSignedIn(true)} />;
   return (
     <main>
       <header>
         <h1>AgentRun test console</h1>
-        <button className="link" onClick={() => { auth.clear(); setSignedIn(false); }}>Sign out</button>
+        <div>
+          <a className="link" href="#/">Back to Dot</a>
+          <button className="link" onClick={() => { auth.clear(); setSignedIn(false); }}>Sign out</button>
+        </div>
       </header>
       <DevicePanel />
       <Errands />
@@ -143,7 +146,7 @@ function LivePhone() {
 const KINDS: { kind: ErrandKind; label: string; placeholder: string; city?: boolean }[] = [
   { kind: "price_compare", label: "Compare prices", placeholder: "iPhone 17 128GB" },
   { kind: "medicine_prices", label: "Medicine prices", placeholder: "Dolo 650 15 tablets", city: true },
-  { kind: "ticket_options", label: "Ticket options", placeholder: "Movie or event name, tonight", city: true },
+  { kind: "ticket_options", label: "Ticket options", placeholder: "Stand-up comedy tonight", city: true },
   { kind: "track_order", label: "Track an order", placeholder: "my latest Amazon order" },
 ];
 
@@ -151,7 +154,8 @@ function Errands() {
   const [kind, setKind] = useState<ErrandKind>("price_compare");
   const [query, setQuery] = useState("");
   const [city, setCity] = useState("");
-  const [useLocation, setUseLocation] = useState(false);
+  const [useLocation, setUseLocation] = useState(true);
+  const [usedCity, setUsedCity] = useState("");
   const [current, setCurrent] = useState<ErrandResult | null>(null);
   const [error, setError] = useState("");
   const meta = KINDS.find((k) => k.kind === kind)!;
@@ -181,9 +185,14 @@ function Errands() {
     setError("");
     try {
       const location = await position();
-      setCurrent(await api<ErrandResult>("POST", "/v1/errands", {
+      if (meta.city && !city.trim() && !location) {
+        return setError("Allow location access in your browser, or type a city.");
+      }
+      const r = await api<ErrandResult>("POST", "/v1/errands", {
         requestId: newId(), kind, query: query.trim(), ...(meta.city && city.trim() ? { city: city.trim() } : {}), ...(location ? { location } : {}),
-      }));
+      });
+      setUsedCity(r.city ? `${r.city} (${r.citySource === "typed" ? "typed" : "from this device's location"})` : "");
+      setCurrent(r);
     } catch (e) {
       setError(errMsg(e));
     }
@@ -200,12 +209,13 @@ function Errands() {
         ))}
       </div>
       <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={meta.placeholder} disabled={running} />
-      {meta.city && <input value={city} onChange={(e) => setCity(e.target.value)} placeholder="City (optional)" disabled={running} />}
+      {meta.city && <input value={city} onChange={(e) => setCity(e.target.value)} placeholder="City (optional, otherwise from your location)" disabled={running} />}
       <label className="check">
-        <input type="checkbox" checked={useLocation} onChange={(e) => setUseLocation(e.target.checked)} /> Use my location on the cloud phone
+        <input type="checkbox" checked={useLocation} onChange={(e) => setUseLocation(e.target.checked)} /> Use this device's location (city and GPS for the cloud phone)
       </label>
-      <button onClick={start} disabled={running || !query.trim()}>{running ? "Running…" : "Run errand"}</button>
+      <button onClick={start} disabled={running || !query.trim() || (!!meta.city && !city.trim() && !useLocation)}>{running ? "Running…" : "Run errand"}</button>
       {error && <p className="error">{error}</p>}
+      {usedCity && <p className="muted">City: {usedCity}</p>}
       {current && <ErrandView r={current} />}
     </section>
   );

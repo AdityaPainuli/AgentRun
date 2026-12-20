@@ -55,7 +55,10 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
+    private val dotMode get() = prefs.getString("mode", null) == "dot"
+
     private fun route(): Unit = when {
+        dotMode -> if (secure.get(DotApi.SECURE_TOKEN) == null) dotSignInScreen() else dotScreen()
         apiKey == null -> keyScreen()
         deviceId == null -> phoneScreen()
         else -> homeScreen()
@@ -116,6 +119,7 @@ class MainActivity : Activity() {
                 }
             }
         }
+        button("I have a Dot invite code") { useDot(true) }
     }
 
     // ---------- 2. Cloud phone ----------
@@ -246,6 +250,7 @@ class MainActivity : Activity() {
 
         button("Watch the cloud phone live") { startActivity(android.content.Intent(this@MainActivity, LiveActivity::class.java)) }
         button("WhatsApp (test accounts only)") { whatsAppScreen() }
+        button("Dot assistant (invite only)") { useDot(true) }
         button("Stop the cloud phone now") { if (TaskService.isRunning(this@MainActivity)) { toastLike("A task is running on it."); return@button }; bg { runCatching { client.stop(deviceId!!) }; ui { phone.text = "Phone: stopping" } } }
         button("Change cloud phone") { prefs.edit().remove("device_id").apply(); route() }
         button("Remove my key") {
@@ -346,6 +351,85 @@ class MainActivity : Activity() {
         watchTask { t -> if (t.optString("title").startsWith("WhatsApp")) status.text = t.optString("status") }
         button("Watch the cloud phone live") { startActivity(android.content.Intent(this@MainActivity, LiveActivity::class.java)) }
         button("Back") { route() }
+    }
+
+    // ---------- 5. Dot assistant (backend mode) ----------
+
+    private fun useDot(on: Boolean) {
+        prefs.edit().apply { if (on) putString("mode", "dot") else remove("mode") }.apply()
+        route()
+    }
+
+    private fun dotSignInScreen(): Unit = page {
+        title("Dot")
+        body("Dot runs your requests on a cloud phone we manage. Sign in with your invite code.")
+        val url = input("https://dot.example.com")
+        url.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        prefs.getString(DotApi.PREF_URL, null)?.let { url.setText(it) }
+        val code = input("Invite code", secret = true)
+        val status = body("", muted = true)
+        button("Sign in") {
+            val u = url.text.toString().trim().trimEnd('/')
+            val c = code.text.toString().trim()
+            val debuggable = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+            when {
+                !(u.startsWith("https://") || (debuggable && u.startsWith("http://"))) -> { status.text = "Enter the backend address, starting with https://"; return@button }
+                c.isEmpty() -> { status.text = "Enter your invite code."; return@button }
+            }
+            status.text = "Signing in…"
+            bg {
+                try {
+                    val token = DotApi(u, null).signIn(c)
+                    secure.put(DotApi.SECURE_TOKEN, token)
+                    prefs.edit().putString(DotApi.PREF_URL, u).apply()
+                    ui { route() }
+                } catch (e: Exception) {
+                    ui { status.text = if (e is DotException && e.status == 403) "That invite code isn't valid." else "Couldn't sign in: ${DotApi.errorText(e)}" }
+                }
+            }
+        }
+        button("Back") { useDot(false) }
+    }
+
+    private fun dotScreen(): Unit = page {
+        title("Dot")
+        body("Say what you need. Dot plans it, asks only when it must, and always asks before it sends anything.", muted = true)
+        button("Tell Dot") {
+            startActivity(android.content.Intent(this@MainActivity, VoicePanelActivity::class.java).putExtra(VoicePanelActivity.EXTRA_SOURCE, "app"))
+        }
+        val mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!mic) button("Allow the microphone") { requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 3) }
+
+        body("From the lock screen", muted = false)
+        body("Add the “Tell Dot” tile to Quick Settings. Pull down on the lock screen, tap it and talk. No unlock needed; sending from a notification asks you to unlock.", muted = true)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            button("Add the Tell Dot tile") {
+                getSystemService(android.app.StatusBarManager::class.java).requestAddTileService(
+                    android.content.ComponentName(this@MainActivity, TellDotTile::class.java), getString(R.string.tell_dot),
+                    android.graphics.drawable.Icon.createWithResource(this@MainActivity, R.drawable.ic_dot), mainExecutor) { }
+            }
+        }
+        body("Some phones also let you pick “Tell Dot” as a lock screen shortcut in their lock screen settings.", muted = true)
+
+        val useLoc = CheckBox(context).apply {
+            text = "Share my location with requests"
+            isChecked = prefs.getBoolean("use_location", false)
+            setOnCheckedChangeListener { _, on ->
+                if (on && checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION), 1)
+                } else prefs.edit().putBoolean("use_location", on).apply()
+            }
+        }
+        addView(useLoc)
+
+        body("Backend: " + prefs.getString(DotApi.PREF_URL, ""), muted = true)
+        button("Sign out of Dot") { secure.put(DotApi.SECURE_TOKEN, null); route() }
+        button("Errands with your own Mobilerun key") { useDot(false) }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (dotMode && secure.get(DotApi.SECURE_TOKEN) != null) route()
     }
 
     private var taskListener: android.content.SharedPreferences.OnSharedPreferenceChangeListener? = null
