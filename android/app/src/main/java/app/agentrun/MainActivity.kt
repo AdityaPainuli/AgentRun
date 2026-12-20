@@ -229,6 +229,7 @@ class MainActivity : Activity() {
         }
         addView(result)
 
+        button("WhatsApp (test accounts only)") { whatsAppScreen() }
         button("Stop the cloud phone now") { bg { runCatching { client.stop(deviceId!!) }; ui { phone.text = "Phone: stopping" } } }
         button("Change cloud phone") { prefs.edit().remove("device_id").apply(); route() }
         button("Remove my key") {
@@ -296,4 +297,80 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
         }
     }
+
+    // ---------- 4. WhatsApp ----------
+
+    private fun loadContacts(): MutableList<Contact> {
+        val a = runCatching { org.json.JSONArray(prefs.getString("contacts", "[]")) }.getOrDefault(org.json.JSONArray())
+        return (0 until a.length()).map { a.getJSONObject(it) }.map { Contact(it.optString("name"), it.optString("phone")) }.toMutableList()
+    }
+
+    private fun saveContacts(list: List<Contact>) {
+        val a = org.json.JSONArray()
+        list.forEach { a.put(JSONObject().put("name", it.name).put("phone", it.phone)) }
+        prefs.edit().putString("contacts", a.toString()).apply()
+    }
+
+    private fun whatsAppScreen(): Unit = page {
+        title("WhatsApp")
+        body("Test accounts only. Linking WhatsApp to the cloud phone gives that phone access to all chats of that account.", muted = true)
+        body("Setup once: install WhatsApp on the cloud phone and link it as a companion device (scan its QR code from the real phone). Use the web console's live phone view for this.", muted = true)
+
+        val contacts = loadContacts()
+        val list = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        addView(list)
+        fun render() {
+            list.removeAllViews()
+            if (contacts.isEmpty()) list.body("No contacts yet. Add up to 3.", muted = true)
+            contacts.forEachIndexed { i, c ->
+                list.button("${c.name} · ${c.phone}   (remove)") { contacts.removeAt(i); saveContacts(contacts); render() }
+            }
+        }
+        render()
+        val name = input("Contact name")
+        val phone = input("+91 98765 43210")
+        button("Add contact") {
+            val n = name.text.toString().trim()
+            val p = phone.text.toString().trim()
+            when {
+                contacts.size >= 3 -> toastLike("Up to 3 contacts.")
+                n.isEmpty() || WhatsApp.waNumber(p) == null -> toastLike("Enter a name and a full number with country code.")
+                else -> { contacts += Contact(n, p); saveContacts(contacts); name.setText(""); phone.setText(""); render() }
+            }
+        }
+
+        val ask = input("WhatsApp Kabir that I'm leaving now")
+        val status = body("", muted = true)
+        lateinit var prepare: Button
+        prepare = button("Prepare message") {
+            when (val intent = WhatsApp.parse(ask.text.toString(), contacts)) {
+                is Intent.Refuse -> status.text = intent.say
+                is Intent.Send -> AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Send this?")
+                    .setMessage(intent.readback + "\n\nNumber: " + intent.contact.phone)
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Send") { _, _ ->
+                        prepare.isEnabled = false
+                        status.text = "Waking your cloud phone (about 30 s)…"
+                        bg {
+                            val c = client
+                            val id = deviceId!!
+                            val r = try {
+                                c.wake(id)
+                                ui { status.text = "Sending…" }
+                                WhatsApp.send(c, id, intent.contact, intent.text)
+                            } catch (e: Exception) {
+                                SendResult("not_sent", "Couldn't reach your cloud phone: ${errorText(e)}. Nothing was sent.")
+                            } finally {
+                                runCatching { c.stop(id) }
+                            }
+                            ui { status.text = r.say; prepare.isEnabled = true; if (r.status == "sent") ask.setText("") }
+                        }
+                    }.show()
+            }
+        }
+        button("Back") { route() }
+    }
+
+    private fun toastLike(msg: String) = android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
 }

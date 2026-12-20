@@ -65,6 +65,11 @@ class Mobilerun(private val apiKey: String) {
         JSONObject(call("POST", "/tasks", req, mapOf("Idempotency-Key" to idempotencyKey))).getString("id")
 
     fun taskStatus(taskId: String) = JSONObject(call("GET", "/tasks/$taskId/status"))
+
+    fun packages(id: String): List<String> = JSONArray(call("GET", "/devices/$id/packages")).let { a -> (0 until a.length()).map { a.getString(it) } }
+    fun uiState(id: String) = JSONObject(call("GET", "/devices/$id/ui-state?filter=false"))
+    fun openDeepLink(id: String, link: String, pkg: String) { call("POST", "/devices/$id/apps/open-deep-link", JSONObject().put("deepLink", link).put("packageName", pkg)) }
+    fun tap(id: String, x: Int, y: Int) { call("POST", "/devices/$id/tap", JSONObject().put("x", x).put("y", y)) }
     fun cancelTask(taskId: String) { call("POST", "/tasks/$taskId/cancel") }
 
     /** Polls until the phone reaches [want]. Reading state is not activity, so this never keeps a phone awake. */
